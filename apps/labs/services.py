@@ -3,6 +3,7 @@ from django.utils import timezone
 from .registry import LABORATORIOS
 from .models import LaboratorioActivo
 from uuid import uuid4
+import os
 
 def iniciar_laboratorio(lab_id):
     """Inicia un laboratorio autorizado mediante Docker Compose."""
@@ -112,6 +113,14 @@ def iniciar_laboratorio(lab_id):
                 "message": "Combinación de estados inconsistente",
             }
         
+        # Generar execution_id para nueva ejecución antes de ejecutar Docker
+        # Generar UUID para la nueva ejecución
+        execution_id = uuid4()
+
+        # Preparar las variables de entorno para Docker Compose
+        entorno = os.environ.copy()
+        entorno["LAB_EXECUTION_ID"] = str(execution_id)
+        
         # Construir el comando Docker Compose para iniciar
         comando = [
             "docker",
@@ -132,6 +141,7 @@ def iniciar_laboratorio(lab_id):
             text=True,
             timeout=120,
             check=False,
+            env=entorno,
         )
         
         # Si el comando falla, devolver error
@@ -148,7 +158,6 @@ def iniciar_laboratorio(lab_id):
             # Crear o actualizar el registro del laboratorio
             if lab_registro is None:
                 # Es una nueva ejecución
-                execution_id = uuid4()
                 LaboratorioActivo.objects.create(
                     lab_id=lab_id,
                     execution_id=execution_id,
@@ -160,7 +169,7 @@ def iniciar_laboratorio(lab_id):
             else:
                 # Registrar una nueva ejecución
                 ahora = timezone.now()
-                lab_registro.execution_id = uuid4()
+                lab_registro.execution_id = execution_id
                 lab_registro.activo = True
                 lab_registro.fecha_inicio = ahora
                 lab_registro.ultima_actividad = ahora
