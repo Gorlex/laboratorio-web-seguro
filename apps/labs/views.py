@@ -13,7 +13,9 @@ from uuid import UUID
 @csrf_protect
 def validar_resultado_view(request):
     """
-    Valida la estructura de un resultado de laboratorio recibido via JSON.
+    Valida la estructura de un evento JSON y verifica que corresponda
+    a un laboratorio autorizado y a una ejecución activa registrada
+    en Django, sin almacenar el cumplimiento académico.
     """
     # Verificar el Content-Type
     content_type = request.content_type
@@ -56,7 +58,7 @@ def validar_resultado_view(request):
     # Procesar el cuerpo JSON
     try:
         data = json.loads(body.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return JsonResponse({
             "success": False,
             "message": "Formato JSON inválido en el cuerpo de la solicitud"
@@ -85,7 +87,7 @@ def validar_resultado_view(request):
         }, status=400)
     
     try:
-        UUID(data['execution_id'])
+        execution_id = UUID(data['execution_id'])
     except ValueError:
         return JsonResponse({
             "success": False,
@@ -118,10 +120,74 @@ def validar_resultado_view(request):
         }, status=400)
     
     # Si llegamos aquí, la estructura es válida
+    # Obtener los datos previamente validados
+    lab_id = data['lab_id']
+    metodo = data['metodo']
+
+    # Verificar que el laboratorio esté autorizado
+    if lab_id not in LABORATORIOS:
+        return JsonResponse({
+            "success": False,
+            "message": "Laboratorio no autorizado"
+        }, status=404)
+
+    # Métodos de validación autorizados por laboratorio
+    metodos_autorizados = {
+        "xss-stored": "xss_stored_alert"
+    }
+
+    # Verificar el método de validación
+    if metodos_autorizados.get(lab_id) != metodo:
+        return JsonResponse({
+            "success": False,
+            "message": "Método de validación no autorizado"
+        }, status=400)
+
+    # Consultar el registro del laboratorio
+    try:
+        lab_registro = LaboratorioActivo.objects.get(
+            lab_id=lab_id
+        )
+
+    except LaboratorioActivo.DoesNotExist:
+        return JsonResponse({
+            "success": False,
+            "message": "El laboratorio no tiene una ejecución registrada"
+        }, status=409)
+
+    except DatabaseError as db_error:
+        print(f"Error al consultar laboratorio activo: {db_error}")
+        return JsonResponse({
+            "success": False,
+            "message": "Error interno al validar el laboratorio"
+        }, status=500)
+
+    # Verificar que el laboratorio esté activo
+    if not lab_registro.activo:
+        return JsonResponse({
+            "success": False,
+            "message": "El laboratorio no se encuentra activo"
+        }, status=409)
+
+    # Verificar que exista un UUID registrado
+    if lab_registro.execution_id is None:
+        return JsonResponse({
+            "success": False,
+            "message": "El laboratorio no tiene un UUID registrado"
+        }, status=409)
+
+    # Comparar el UUID recibido con el registrado
+    if lab_registro.execution_id != execution_id:
+        return JsonResponse({
+            "success": False,
+            "message": "El UUID no corresponde a la ejecución activa"
+        }, status=409)
+
+    # Todas las validaciones son satisfactorias
     return JsonResponse({
         "success": True,
-        "message": "Estructura del evento recibida correctamente"
-    })
+        "message": "Evento candidato validado correctamente"
+    }, status=200)
 
 
 @require_POST
