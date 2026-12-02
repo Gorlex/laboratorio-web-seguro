@@ -16,7 +16,7 @@ def validar_resultado_view(request):
     Valida la estructura de un resultado de laboratorio recibido via JSON.
     """
     # Verificar el Content-Type
-    content_type = request.META.get('CONTENT_TYPE', '')
+    content_type = request.content_type
     if content_type != 'application/json':
         return JsonResponse({
             "success": False,
@@ -24,16 +24,39 @@ def validar_resultado_view(request):
         }, status=415)
     
     # Limitar el tamaño del cuerpo a 4096 bytes
-    if len(request.body) > 4096:
+    try:
+        content_length = int(request.META.get("CONTENT_LENGTH") or 0)
+    except (ValueError, TypeError):
         return JsonResponse({
             "success": False,
-            "message": "El cuerpo de la solicitud excede el tamaño máximo permitido (4096 bytes)"
+            "message": "Content-Length inválido"
+        }, status=400)
+
+    if content_length < 0:
+        return JsonResponse({
+            "success": False,
+            "message": "Content-Length inválido"
+        }, status=400)
+
+    if content_length > 4096:
+        return JsonResponse({
+            "success": False,
+            "message": "El cuerpo de la solicitud excede los 4096 bytes"
+        }, status=413)
+
+    # Leer como máximo 4097 bytes para detectar exceso de tamaño
+    body = request.read(4097)
+
+    if len(body) > 4096:
+        return JsonResponse({
+            "success": False,
+            "message": "El cuerpo de la solicitud excede los 4096 bytes"
         }, status=413)
     
     # Procesar el cuerpo JSON
     try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
+        data = json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({
             "success": False,
             "message": "Formato JSON inválido en el cuerpo de la solicitud"
@@ -70,7 +93,11 @@ def validar_resultado_view(request):
         }, status=400)
     
     # nota_id: número entero positivo, excluyendo valores booleanos, máximo 2**63 - 1
-    if 'nota_id' not in data or not isinstance(data['nota_id'], int) or data['nota_id'] <= 0 or data['nota_id'] > 2**63 - 1:
+    if (
+        'nota_id' not in data
+        or type(data['nota_id']) is not int
+        or not 1 <= data['nota_id'] <= 2**63 - 1
+    ):
         return JsonResponse({
             "success": False,
             "message": "El campo nota_id es obligatorio, debe ser un número entero positivo y no puede exceder 2^63 - 1"
