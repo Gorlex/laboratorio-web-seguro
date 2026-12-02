@@ -84,10 +84,61 @@ def iniciar_laboratorio(lab_id):
             }
         elif not container_running and lab_registro and lab_registro.activo:
             # El contenedor no está corriendo pero el registro indica activo - inconsistencia
-            return {
-                "success": False,
-                "message": "Inconsistencia detectada: el registro indica que el laboratorio está activo, pero no se encuentra contenedor en ejecución",
-            }
+            # Realizar consulta adicional para verificar si el contenedor existe en estado detenido
+            comando_ps_all = [
+                "docker",
+                "compose",
+                "-f",
+                str(compose_file),
+                "ps",
+                "-a",
+                "-q",
+                laboratorio["service"],
+            ]
+            
+            resultado_ps_all = subprocess.run(
+                comando_ps_all,
+                cwd=str(compose_dir),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            
+            # Si el comando falla, devolver error
+            if resultado_ps_all.returncode != 0:
+                return {
+                    "success": False,
+                    "message": f"Error al verificar estado completo del contenedor: {resultado_ps_all.stderr}",
+                    "stdout": resultado_ps_all.stdout,
+                    "stderr": resultado_ps_all.stderr,
+                }
+            
+            # Verificar si existe algún contenedor (incluso detenido)
+            container_exists = bool(resultado_ps_all.stdout.strip())
+            
+            if container_exists:
+                # Existe un contenedor detenido, devolver error sin modificar base de datos
+                return {
+                    "success": False,
+                    "message": "El contenedor está detenido. Finalice el laboratorio antes de volver a iniciarlo.",
+                }
+            else:
+                # No existe contenedor, actualizar registro en base de datos
+                try:
+                    # Actualizar el registro para marcarlo como inactivo
+                    lab_registro.activo = False
+                    lab_registro.fecha_finalizacion = timezone.now()
+                    lab_registro.save()
+                except Exception as db_error:
+                    # Si falla el almacenamiento, devolver error sin iniciar Docker
+                    return {
+                        "success": False,
+                        "message": f"Error al actualizar registro en base de datos: {db_error}",
+                    }
+                
+                # Continuar con la lógica normal de inicio de nueva ejecución
+                pass  # Continuar con la lógica de nueva ejecución
         elif container_running and lab_registro and not lab_registro.activo:
             # El contenedor está corriendo pero el registro indica inactivo - inconsistencia
             return {
@@ -180,11 +231,16 @@ def iniciar_laboratorio(lab_id):
             # Registrar el error pero no fallar la operación de Docker
             print(f"Error al registrar en base de datos: {db_error}")
             return {
-                "success": True,  # Docker ejecutó correctamente
-                "message": "Laboratorio iniciado correctamente, pero no se pudo registrar en la base de datos",
+                "success": False,
+                "message": (
+                    "El contenedor fue iniciado, pero no se pudo "
+                    "registrar la ejecución en la base de datos. "
+                    "Finalice el laboratorio antes de volver a iniciarlo."
+                ),
                 "stdout": resultado.stdout,
                 "stderr": resultado.stderr,
-            }
+            }  
+                       
         
         return {
             "success": True,

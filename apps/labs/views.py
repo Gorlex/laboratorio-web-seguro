@@ -6,6 +6,96 @@ from django.utils import timezone
 from .registry import LABORATORIOS
 from .services import iniciar_laboratorio, finalizar_laboratorio
 from .models import LaboratorioActivo
+import json
+from uuid import UUID
+
+@require_POST
+@csrf_protect
+def validar_resultado_view(request):
+    """
+    Valida la estructura de un resultado de laboratorio recibido via JSON.
+    """
+    # Verificar el Content-Type
+    content_type = request.META.get('CONTENT_TYPE', '')
+    if content_type != 'application/json':
+        return JsonResponse({
+            "success": False,
+            "message": "Formato de contenido no soportado. Se requiere application/json"
+        }, status=415)
+    
+    # Limitar el tamaño del cuerpo a 4096 bytes
+    if len(request.body) > 4096:
+        return JsonResponse({
+            "success": False,
+            "message": "El cuerpo de la solicitud excede el tamaño máximo permitido (4096 bytes)"
+        }, status=413)
+    
+    # Procesar el cuerpo JSON
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({
+            "success": False,
+            "message": "Formato JSON inválido en el cuerpo de la solicitud"
+        }, status=400)
+    
+    # Verificar que el contenido sea un diccionario
+    if not isinstance(data, dict):
+        return JsonResponse({
+            "success": False,
+            "message": "El contenido debe ser un objeto JSON (diccionario)"
+        }, status=400)
+    
+    # Validar campos obligatorios
+    # lab_id: cadena de texto no vacía, máximo 100 caracteres
+    if 'lab_id' not in data or not isinstance(data['lab_id'], str) or not data['lab_id'].strip() or len(data['lab_id']) > 100:
+        return JsonResponse({
+            "success": False,
+            "message": "El campo lab_id es obligatorio, debe ser una cadena no vacía y con máximo 100 caracteres"
+        }, status=400)
+    
+    # execution_id: cadena de texto con formato UUID válido
+    if 'execution_id' not in data or not isinstance(data['execution_id'], str):
+        return JsonResponse({
+            "success": False,
+            "message": "El campo execution_id es obligatorio y debe ser una cadena de texto"
+        }, status=400)
+    
+    try:
+        UUID(data['execution_id'])
+    except ValueError:
+        return JsonResponse({
+            "success": False,
+            "message": "El campo execution_id debe tener un formato UUID válido"
+        }, status=400)
+    
+    # nota_id: número entero positivo, excluyendo valores booleanos, máximo 2**63 - 1
+    if 'nota_id' not in data or not isinstance(data['nota_id'], int) or data['nota_id'] <= 0 or data['nota_id'] > 2**63 - 1:
+        return JsonResponse({
+            "success": False,
+            "message": "El campo nota_id es obligatorio, debe ser un número entero positivo y no puede exceder 2^63 - 1"
+        }, status=400)
+    
+    # metodo: cadena de texto no vacía, máximo 100 caracteres
+    if 'metodo' not in data or not isinstance(data['metodo'], str) or not data['metodo'].strip() or len(data['metodo']) > 100:
+        return JsonResponse({
+            "success": False,
+            "message": "El campo metodo es obligatorio, debe ser una cadena no vacía y con máximo 100 caracteres"
+        }, status=400)
+    
+    # evento_candidato: valor booleano estrictamente igual a True
+    if 'evento_candidato' not in data or not isinstance(data['evento_candidato'], bool) or data['evento_candidato'] is not True:
+        return JsonResponse({
+            "success": False,
+            "message": "El campo evento_candidato es obligatorio y debe ser estrictamente el valor booleano True"
+        }, status=400)
+    
+    # Si llegamos aquí, la estructura es válida
+    return JsonResponse({
+        "success": True,
+        "message": "Estructura del evento recibida correctamente"
+    })
+
 
 @require_POST
 @csrf_protect
@@ -128,4 +218,3 @@ def registrar_actividad_view(request, lab_id):
             "success": False,
             "message": "No fue posible registrar la actividad del laboratorio"
         }, status=500)
-
