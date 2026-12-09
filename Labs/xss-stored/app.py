@@ -3,6 +3,11 @@ import sqlite3
 from datetime import datetime
 import os
 from contextlib import closing
+import json
+import urllib.request
+import urllib.error
+import socket
+from uuid import UUID
 
 app = Flask(__name__)
 
@@ -67,7 +72,7 @@ def init_db():
             )
         
         conn.commit()
-        print("✅ Base de datos inicializada con 5 notas ficticias (incluyendo 1 con XSS inyectado)")
+        print("✅ Base de datos inicializada con 4 notas ficticias")
     else:
         print("ℹ️  La base de datos ya contiene datos, no se insertaron registros nuevos.")
     
@@ -216,11 +221,187 @@ def listar():
     conn.close()
     return render_template('listar.html', notas=notas, usuario=session.get('usuario_nombre'))
 
+# Función auxiliar para enviar resultado a Django
+def enviar_resultado_django(nota_id):
+    """
+    Envía un evento candidato a Django mediante HTTP POST.
+    """
+    # Obtener execution_id desde el entorno
+    execution_id = os.getenv("LAB_EXECUTION_ID")
+    
+    # Validar que execution_id exista y sea un UUID válido
+    if not execution_id:
+        app.logger.error("LAB_EXECUTION_ID no disponible")
+        return {
+            "success": False,
+            "message": "ID de ejecución no disponible"
+        }, 500
+    # Validar el UUID
+    try:
+        execution_id = str(UUID(execution_id))
+    except ValueError:
+        app.logger.error("LAB_EXECUTION_ID inválido")
+        
+        return {
+            "success": False,
+            "message": "ID de ejecución inválido"
+        }, 500
+
+    # Construir el payload
+    payload = {
+        "lab_id": "xss-stored",
+        "execution_id": execution_id,
+        "nota_id": nota_id,
+        "metodo": "xss_stored_alert",
+        "evento_candidato": True
+    }
+
+    # Serializar y codificar el payload
+    json_data = json.dumps(payload).encode('utf-8')
+
+    # Crear la solicitud HTTP
+    req = urllib.request.Request(
+        url="http://host.docker.internal:8000/labs/validar-resultado/",
+        data=json_data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        },
+        method='POST'
+    )
+
+    try:
+        # Ejecutar la solicitud con timeout
+        with urllib.request.urlopen(req, timeout=5) as response:
+            # Leer y decodificar la respuesta
+            status_code = response.status
+            response_data = response.read(4097)
+            
+            if len(response_data) > 4096:
+                    app.logger.warning(
+                        "Respuesta de Django demasiado extensa"
+                    )
+
+                    return {
+                        "success": False,
+                        "message": "Respuesta de Django no válida"
+                    }, 502
+
+            result = json.loads(
+                    response_data.decode("utf-8")
+                )            
+        # Comprobar que Django aceptó el evento
+        if (
+            status_code == 200
+            and isinstance(result, dict)
+            and result.get("success") is True
+        ):
+            return {
+                "success": True,
+                "lab_id": "xss-stored",
+                "nota_id": nota_id,
+                "metodo": "xss_stored_alert",
+                "message": "Evento candidato validado correctamente"
+            }, 200
+
+        app.logger.warning(
+            "Django devolvió una respuesta no válida"
+        )
+
+        return {
+            "success": False,
+            "message": "Respuesta de Django no válida"
+        }, 502
+
+    except urllib.error.HTTPError as e:
+
+        codigo_http = e.code
+
+        app.logger.warning(
+            "Django rechazó el evento: HTTP %s",
+            codigo_http
+        )
+
+        e.close()
+
+        mensajes = {
+            400: "Django rechazó los datos del evento",
+            404: "Laboratorio no autorizado por Django",
+            409: "La ejecución del laboratorio no es válida"
+        }
+
+        if codigo_http in mensajes:
+            return {
+                "success": False,
+                "message": mensajes[codigo_http]
+            }, codigo_http
+
+        return {
+            "success": False,
+            "message": "Error en el servicio receptor de Django"
+        }, 502
+
+    except urllib.error.URLError as e:
+
+        app.logger.warning(
+            "Error de comunicación con Django: %s",
+            e.reason
+        )
+
+        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+            return {
+                "success": False,
+                "message": "Tiempo de espera agotado"
+            }, 504
+
+        return {
+            "success": False,
+            "message": "No se puede conectar con Django"
+        }, 503
+
+    except (TimeoutError, socket.timeout):
+
+        app.logger.warning(
+            "Tiempo de espera agotado al consultar Django"
+        )
+
+        return {
+            "success": False,
+            "message": "Tiempo de espera agotado"
+        }, 504
+
+    except (
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        RecursionError
+    ):
+
+        app.logger.warning(
+            "Respuesta JSON inválida recibida desde Django"
+        )
+
+        return {
+            "success": False,
+            "message": "Error al procesar respuesta de Django"
+        }, 502
+
+    except Exception:
+
+        app.logger.exception(
+            "Error inesperado al enviar resultado a Django"
+        )
+
+        return {
+            "success": False,
+            "message": "Error interno del servidor"
+        }, 500
+
 # Nuevo endpoint para validar el evento XSS candidato
 @app.route('/validar-reto', methods=['POST'])
 def validar_reto():
     """
-    Recibe y comprueba un evento candidato de XSS almacenado.
+    Comprueba un evento candidato de XSS almacenado
+    y lo envía a Django para su validación.
     """
 
     # Verificar el formato de la solicitud
@@ -277,16 +458,13 @@ def validar_reto():
                 "message": "Nota no encontrada"
             }), 404
 
-        # Aceptar el evento candidato
-        return jsonify({
-            "success": True,
-            "lab_id": "xss-stored",
-            "nota_id": nota_id,
-            "metodo": "xss_stored_alert",
-            "message": "Evento candidato aceptado"
-        }), 200
+        # Aceptar el evento candidato a Django
+        
+        resultado, codigo_http = enviar_resultado_django(nota_id)
+        return jsonify(resultado), codigo_http
 
     except sqlite3.Error:
+        # Manejar errores de SQLite sin exponer detalles internos
         app.logger.exception(
             "Error SQLite al comprobar evento candidato XSS"
         )
@@ -295,17 +473,11 @@ def validar_reto():
             "success": False,
             "message": "Error interno del servidor"
         }), 500
-
-    
-        
-    except sqlite3.Error as e:
-        # Manejar errores de SQLite sin exponer detalles internos
-        return jsonify({
-            "success": False,
-            "message": "Error interno del servidor"
-        }), 500
-    except Exception as e:
+    except Exception:
         # Manejar otros errores
+        app.logger.exception(
+            "Error inesperado al validar el evento candidato"
+        )
         return jsonify({
             "success": False,
             "message": "Error interno del servidor"
