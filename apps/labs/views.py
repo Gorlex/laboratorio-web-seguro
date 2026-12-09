@@ -1,5 +1,5 @@
 from django.http import JsonResponse
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_protect, csrf_exempt
 from django.views.decorators.http import require_POST
 from django.db import DatabaseError
 from django.utils import timezone
@@ -9,8 +9,8 @@ from .models import LaboratorioActivo
 import json
 from uuid import UUID
 
+@csrf_exempt
 @require_POST
-@csrf_protect
 def validar_resultado_view(request):
     """
     Valida la estructura de un evento JSON y verifica que corresponda
